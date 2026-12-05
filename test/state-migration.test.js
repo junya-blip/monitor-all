@@ -6,7 +6,7 @@ const {
 } = require("@aws-sdk/client-s3");
 const { R2StateStore, setStateStoreForTests } = require("../common/state-store");
 const { buildBgUrls } = require("../common/bg-source");
-const { JST_OFFSET_MS } = require("../common/time");
+const { JST_OFFSET_MS, getJSTDate, formatMonthDay } = require("../common/time");
 
 class MemoryS3 {
   objects = new Map();
@@ -24,7 +24,8 @@ class MemoryS3 {
 }
 
 function cityHtml(time = "10:00-18:00") {
-  return `<div id="syukin_month"><div class="girlitem_waku"><div class="girlitem_waku_left">11/12(木)</div><div class="girlitem_waku_right">${time}</div></div></div>`;
+  const date = formatMonthDay(getJSTDate());
+  return `<div id="syukin_month"><div class="girlitem_waku"><div class="girlitem_waku_left">${date}</div><div class="girlitem_waku_right">${time}</div></div></div>`;
 }
 function pageHtml(text = "") {
   return `<title>出勤情報</title><table><tr><td>${text}</td></tr></table>`;
