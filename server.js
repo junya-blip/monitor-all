@@ -13,6 +13,7 @@ const {
 const pickupMonitor = require("./pickup-monitor.js");
 const bgMonitor = require("./bg-monitor.js");
 const { installBgIngest } = require("./common/bg-ingest");
+const { installLineWebhook } = require("./common/line-webhook");
 const { readState, getStateStore, heavenStateKey } = require("./common/state-store");
 const bgMonitor2 = require("./bg-monitor2.js");
 const heavenMonitor = require("./heaven-monitor.js");
@@ -182,6 +183,7 @@ app.get("/run-bg", async (req, res) => {
   }
 });
 
+installLineWebhook(app);
 installBgIngest(app, bgMonitor, ({ pages }) => bgMonitor2.runBgMonitor2({ pages }));
 
 app.get("/run-heaven", async (req, res) => {

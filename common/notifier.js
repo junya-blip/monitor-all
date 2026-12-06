@@ -4,6 +4,7 @@ const LINE_API_URL =
   "https://api.line.me/v2/bot/message/push";
 
 const REQUEST_TIMEOUT = 20000;
+const LINE_USER_ID_FORMAT = /^U[0-9a-f]{32}$/;
 
 /* ===============================
    Discord通知
@@ -57,9 +58,9 @@ async function sendDiscord(message, { signal } = {}) {
 /* ===============================
    LINE通知
 =============================== */
-async function sendLine(message, { signal } = {}) {
+async function sendLine(message, { signal, recipient, retryKey } = {}) {
   const token = process.env.LINE_TOKEN;
-  const userId = process.env.LINE_USER_ID;
+  const userId = recipient ?? process.env.LINE_USER_ID;
 
   if (!token) {
     throw new Error(
@@ -94,7 +95,8 @@ async function sendLine(message, { signal } = {}) {
       {
         headers: {
           Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json"
+          "Content-Type": "application/json",
+          ...(retryKey ? { "X-Line-Retry-Key": retryKey } : {})
         },
         timeout: REQUEST_TIMEOUT,
         signal
@@ -103,32 +105,31 @@ async function sendLine(message, { signal } = {}) {
 
     console.log("LINE通知成功");
   } catch (err) {
-    console.error(
-      "LINE通知エラー:",
-      err.response?.status || "",
-      err.response?.data ||
-        err.message ||
-        err
-    );
-
-    /*
-     * 通知失敗時にlast.jsonを更新させないため、
-     * 呼び出し側へエラーを返す。
-     */
-    throw err;
+    const status = err.response?.status;
+    if (retryKey && status === 409 && err.response.headers?.["x-line-accepted-request-id"]) {
+      console.log("LINE通知受理済み");
+      return;
+    }
+    const error = new Error(`LINE通知エラー: ${Number.isInteger(status) ? `HTTP ${status}` : "通信失敗"}`);
+    error.retryable = !Number.isInteger(status) || status === 429 || status >= 500;
+    console.error(error.message);
+    throw error;
   }
 }
 
 /* ===============================
    通知先を環境変数で切り替える
 =============================== */
-async function notify(message, options) {
-  const mode = String(
+function notificationMode() {
+  return String(
     process.env.NOTIFY_MODE || "line"
   )
     .toLowerCase()
     .trim();
+}
 
+async function notify(message, options) {
+  const mode = notificationMode();
   if (mode === "line") {
     await sendLine(message, options);
     return;
@@ -146,6 +147,8 @@ async function notify(message, options) {
 }
 
 module.exports = {
+  LINE_USER_ID_FORMAT,
+  notificationMode,
   sendLine,
   sendDiscord,
   notify

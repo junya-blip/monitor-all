@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const { readState, writeState, getStateStore } = require("./common/state-store");
 const { fetchBgPages, validateBgPages } = require("./common/bg-source");
+const { digest, getBgLineRecipients, sendBgLine, validDeliveries } = require("./common/bg-line-delivery");
 
 const {
   notify
@@ -472,17 +473,33 @@ async function monitor(signal, deadline, suppliedPages) {
         notices: Array.isArray(stateData.notices) ? stateData.notices : [],
         lastNoticeTime: stateData.lastNoticeTime || "-"
       };
+  const recipients = getBgLineRecipients();
+  const deliveryPath = path.join(__dirname, "data", "bg-line-deliveries.json");
+  const savedDeliveries = localMode && recipients
+    ? await store.read("bg-line-deliveries.json", deliveryPath).then(saved => saved.initialized ? saved.data : undefined)
+    : stateData?.lineDeliveries;
+  if (savedDeliveries !== undefined && !validDeliveries(savedDeliveries)) {
+    throw Object.assign(new Error("BG LINE delivery state is invalid"), { stateStoreError: true, code: "STATE_STORE_CORRUPT" });
+  }
+  const deliveries = savedDeliveries ?? {};
+  const localDeliveryState = localMode && (savedDeliveries !== undefined || recipients?.length > 1);
+
+  function persistDeliveries() {
+    return store.write("bg-line-deliveries.json", deliveryPath, deliveries);
+  }
 
   const persist = async (hits, noticeState, initialize = false) => {
     if (localMode) {
       saveLast(hits);
       saveLastNotice(noticeState.notices, noticeState.lastNoticeTime);
+      if (localDeliveryState) await persistDeliveries();
       return;
     }
     await writeState("bg-monitor.json", localStateFile, {
       hits,
       notices: noticeState.notices,
-      lastNoticeTime: noticeState.lastNoticeTime
+      lastNoticeTime: noticeState.lastNoticeTime,
+      ...(Object.keys(deliveries).length ? { lineDeliveries: deliveries } : {})
     }, { initialize });
   };
 
@@ -505,6 +522,10 @@ async function monitor(signal, deadline, suppliedPages) {
           createHitKey(hit)
         )
     );
+  const diffIds = new Set(diff.map(hit => digest(createHitKey(hit))));
+  for (const id of Object.keys(deliveries)) {
+    if (!diffIds.has(id)) delete deliveries[id];
+  }
 
   /* ===============================
      差分なし
@@ -536,12 +557,15 @@ async function monitor(signal, deadline, suppliedPages) {
   );
 
   const notifiedNoticeList = [];
-  const notifiedHits = [];
+  const completedHits = [];
+  const completedIds = [];
+  let hasPendingDelivery = false;
 
-  async function saveNotices(hits = lastHits) {
+  async function saveCompleted(hits) {
+    for (const id of completedIds) delete deliveries[id];
     await persist(hits, {
       notices: [...lastNotice.notices, ...notifiedNoticeList],
-      lastNoticeTime: getJSTTime()
+      lastNoticeTime: notifiedNoticeList.length ? getJSTTime() : lastNotice.lastNoticeTime
     });
   }
 
@@ -588,22 +612,39 @@ async function monitor(signal, deadline, suppliedPages) {
      *
      * 通知済みの差分だけを記録し、未送信分は次回に回す。
      */
+    const id = digest(createHitKey(hit));
+    let accepted = true;
     try {
       signal.throwIfAborted();
       // Let an already started delivery settle after a client disconnect,
       // while still enforcing the run deadline on the notification request.
-      await notify(noticeText, { signal: deadline });
+      if (recipients && (recipients.length > 1 || deliveries[id])) {
+        deliveries[id] ??= { createdAt: Date.now(), recipients: {} };
+        const checkpoint = localMode ? persistDeliveries : () => persist(lastHits, lastNotice);
+        const result = await sendBgLine(noticeText, recipients, deliveries[id], checkpoint, deadline);
+        if (result.pending) {
+          hasPendingDelivery = true;
+          continue;
+        }
+        accepted = result.accepted;
+      } else {
+        await notify(noticeText, { signal: deadline });
+      }
     } catch (err) {
-      if (notifiedHits.length > 0) {
-        await saveNotices(uniqueHits([...lastHits, ...notifiedHits]));
+      if (completedHits.length > 0) {
+        await saveCompleted(uniqueHits([...lastHits, ...completedHits]));
       }
       throw err;
     }
 
-    notifiedHits.push(hit);
-    notifiedNoticeList.push(
-      noticeText
-    );
+    completedHits.push(hit);
+    completedIds.push(id);
+    if (accepted) notifiedNoticeList.push(noticeText);
+  }
+
+  if (hasPendingDelivery) {
+    if (completedHits.length) await saveCompleted(uniqueHits([...lastHits, ...completedHits]));
+    throw new Error("BG LINE通知に再送待ちの宛先があります");
   }
 
   /*
@@ -619,9 +660,9 @@ async function monitor(signal, deadline, suppliedPages) {
   if (
     notifiedNoticeList.length > 0
   ) {
-    await saveNotices(allHits);
+    await saveCompleted(allHits);
   } else {
-    await persist(allHits, lastNotice);
+    await saveCompleted(allHits);
     console.log(
       "差分はあったが通知対象はなし"
     );

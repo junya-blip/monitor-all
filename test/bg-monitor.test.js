@@ -93,7 +93,8 @@ async function fixture(t, runDeadline, useIngest = false) {
   await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
   for (const file of [
     "bg-monitor.js", "bg-monitor2.js", "bg-monitor2-casts.json", "server.js", "scripts/run-cron.js", "common/bg-http-trace.js",
-    "common/notifier.js", "common/time.js", "common/state-store.js", "common/bg-source.js", "common/bg-ingest.js"
+    "common/notifier.js", "common/time.js", "common/state-store.js", "common/bg-source.js", "common/bg-ingest.js",
+    "common/line-webhook.js", "common/bg-line-delivery.js"
   ]) {
     const destination = path.join(temp, file);
     await fs.mkdir(path.dirname(destination), { recursive: true });
@@ -120,6 +121,7 @@ async function fixture(t, runDeadline, useIngest = false) {
     BG_INGEST_SECRET: secret,
     NOTIFY_MODE: "line",
     LINE_TOKEN: "fake", LINE_USER_ID: "fake",
+    BG_EXTRA_LINE_USER_IDS: "",
     TEST_RUN_DEADLINE: runDeadline ? String(runDeadline) : ""
   };
   let logs = "";

@@ -1,3 +1,5 @@
 node_modules/
 data/bg-monitor2-last.json
 data/bg-monitor2-last.json.*.tmp
+data/bg-line-deliveries.json
+data/bg-line-deliveries.json.*.tmp
